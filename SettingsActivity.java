@@ -48,14 +48,17 @@ public class SettingsActivity extends Activity {
         root.addView(title);
 
         TextView info = new TextView(this);
-        info.setText("Kasma, uygulama açılırken animasyonla uygulamanın aynı anda yüklenmesinden olur. "
-                + "Aşağıdaki iki ana seçenek bunu hedefler. Değişiklikten sonra soft reboot at.");
+        info.setText("Kasma, animasyon oynarken uygulamanın da aynı anda açılmasından olur. "
+                + "Deneysel seçenek uygulamayı animasyondan sonra açar. Ayarlar anında geçerli olur, "
+                + "bir sorun olursa buradan kapatabilirsin.");
         info.setPadding(0, dp(8), 0, dp(16));
         root.addView(info);
 
         root.addView(switchRow("Modül aktif", "enabled", true));
-        root.addView(switchRow("Başlangıç penceresini kapat (animasyon uygulama hazır olunca başlar)", "no_starting_window", true));
+        root.addView(switchRow("Uygulama animasyondan SONRA açılsın (deneysel)", "delay_start", false));
+        root.addView(msRow("Açılış gecikmesi", "delay_ms", 250));
         root.addView(switchRow("Uygulama açılırken CPU/GPU güç artırma iste", "launch_boost", true));
+        root.addView(switchRow("Başlangıç penceresini kapat (animasyonu geciktirir, önerilmez)", "kill_starting_window", false));
         TextView adv = new TextView(this);
         adv.setText("Gelişmiş: animasyon süreleri (%100 = stok, düşük = daha kısa)");
         adv.setPadding(0, dp(20), 0, 0);
@@ -103,6 +106,33 @@ public class SettingsActivity extends Activity {
             public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
                 int v = p + 10;
                 tv.setText(label + ": %" + v);
+                if (fromUser) sp.edit().putInt(key, v).apply();
+            }
+            @Override public void onStartTrackingTouch(SeekBar s) { }
+            @Override public void onStopTrackingTouch(SeekBar s) { }
+        });
+        box.addView(sb);
+        return box;
+    }
+
+    private View msRow(final String label, final String key, int def) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(0, dp(12), 0, dp(4));
+
+        final int start = sp.getInt(key, def);
+        final TextView tv = new TextView(this);
+        tv.setText(label + ": " + start + " ms");
+        box.addView(tv);
+
+        SeekBar sb = new SeekBar(this);
+        sb.setMax(700); // 100..800 ms
+        sb.setProgress(Math.max(0, Math.min(700, start - 100)));
+        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
+                int v = p + 100;
+                tv.setText(label + ": " + v + " ms");
                 if (fromUser) sp.edit().putInt(key, v).apply();
             }
             @Override public void onStartTrackingTouch(SeekBar s) { }

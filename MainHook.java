@@ -1,5 +1,8 @@
 package com.smoothanim.mod;
 
+import android.os.Handler;
+import android.os.Looper;
+
 import java.lang.reflect.Method;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
@@ -10,12 +13,14 @@ import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /**
- * SmoothAnim v2: uygulama açılırken animasyon ile uygulamanın yüklenmesinin
+ * SmoothAnim v3: uygulama açılırken animasyon ile uygulamanın yüklenmesinin
  * aynı anda işlemciyi yarıştırması yüzünden oluşan kasmayı azaltır.
  *
- *  1) system_server: başlangıç penceresini (splash/snapshot) kapatır. Böylece geçiş
- *     animasyonu uygulama ilk kareyi çizdikten SONRA başlar, yükleme animasyonla yarışmaz.
+ *  1) (Deneysel, varsayılan KAPALI) Launcher'dan başlatılan uygulamanın asıl açılışı
+ *     (realStartActivityLocked) animasyon süresi kadar ertelenir: önce animasyon oynar,
+ *     sonra uygulama açılır.
  *  2) system_server: uygulama başlatılırken kısa süreli güç artırma (power boost) ister.
+ *  (Eski) Başlangıç penceresini kapatma seçeneği: varsayılan kapalı, animasyonu geciktirir.
  *  3) Opsiyonel: animasyon süre ölçekleri (varsayılan %100 = stok, dokunmaz).
  *  4) Opsiyonel: Launcher arka plan blur'unu kapatır.
  *
@@ -75,6 +80,7 @@ public class MainHook implements IXposedHookLoadPackage {
 
         if (PKG_SYSTEM.equals(pkg)) {
             hookStartingWindow(lpparam);
+            hookDelayedStart(lpparam);
             hookLaunchBoost(lpparam);
             hookWindowManagerScales(lpparam);
         }
@@ -99,7 +105,7 @@ public class MainHook implements IXposedHookLoadPackage {
                 protected void beforeHookedMethod(MethodHookParam param) {
                     try {
                         if (!enabled()) return;
-                        if (!prefs().getBoolean("no_starting_window", true)) return;
+                        if (!prefs().getBoolean("kill_starting_window", false)) return;
                         Class<?> rt = ((Method) param.method).getReturnType();
                         if (rt == boolean.class) {
                             param.setResult(false);
@@ -117,6 +123,75 @@ public class MainHook implements IXposedHookLoadPackage {
                     + (n == 0 ? " (BULUNAMADI)" : ""));
         } catch (Throwable t) {
             log("starting window hook BAŞARISIZ: " + t);
+        }
+    }
+
+    // ------------------------------------------------------------------ 1b
+    private static final ThreadLocal<Boolean> IN_DELAYED = new ThreadLocal<Boolean>();
+    private static Handler delayHandler;
+
+    private static synchronized Handler handler() {
+        if (delayHandler == null) delayHandler = new Handler(Looper.getMainLooper());
+        return delayHandler;
+    }
+
+    private void hookDelayedStart(XC_LoadPackage.LoadPackageParam lpparam) {
+        try {
+            Class<?> sup = XposedHelpers.findClass(
+                    "com.android.server.wm.ActivityTaskSupervisor", lpparam.classLoader);
+
+            int n = XposedBridge.hookAllMethods(sup, "realStartActivityLocked", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(final MethodHookParam param) {
+                    try {
+                        if (!enabled()) return;
+                        if (!prefs().getBoolean("delay_start", false)) return;
+                        if (Boolean.TRUE.equals(IN_DELAYED.get())) return;
+                        if (param.args.length < 1 || param.args[0] == null) return;
+
+                        final Object r = param.args[0];
+                        String from = (String) XposedHelpers.getObjectField(r, "launchedFromPackage");
+                        if (!PKG_LAUNCHER.equals(from)) return; // sadece ana ekrandan açılanlar
+
+                        final Object sv = param.thisObject;
+                        final Object service = XposedHelpers.getObjectField(sv, "mService");
+                        final Object lock = XposedHelpers.getObjectField(service, "mGlobalLock");
+                        final Method m = (Method) param.method;
+                        final Object[] args = param.args.clone();
+
+                        int delay = prefs().getInt("delay_ms", 250);
+                        if (delay < 50) delay = 50;
+                        if (delay > 800) delay = 800;
+
+                        handler().postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                try {
+                                    synchronized (lock) {
+                                        if (XposedHelpers.getBooleanField(r, "finishing")) return;
+                                        IN_DELAYED.set(Boolean.TRUE);
+                                        try {
+                                            XposedBridge.invokeOriginalMethod(m, sv, args);
+                                        } finally {
+                                            IN_DELAYED.remove();
+                                        }
+                                    }
+                                } catch (Throwable t) {
+                                    log("ertelenmiş başlatma hatası: " + t);
+                                }
+                            }
+                        }, delay);
+
+                        param.setResult(m.getReturnType() == boolean.class ? (Object) Boolean.TRUE : null);
+                    } catch (Throwable t) {
+                        log("delay_start hatası (orijinal çalışır): " + t);
+                    }
+                }
+            }).size();
+            log("realStartActivityLocked erteleme hook: " + n
+                    + (n == 0 ? " (BULUNAMADI)" : ""));
+        } catch (Throwable t) {
+            log("delay_start hook BAŞARISIZ: " + t);
         }
     }
 
