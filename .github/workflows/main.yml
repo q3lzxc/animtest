@@ -1,0 +1,37 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Organize files
+        run: |
+          mkdir -p app/src/main/java/com/smoothanim/mod app/src/main/res/values app/src/main/assets
+          mv MainHook.java SettingsActivity.java app/src/main/java/com/smoothanim/mod/
+          mv AndroidManifest.xml app/src/main/
+          mv strings.xml arrays.xml app/src/main/res/values/
+          mv xposed_init app/src/main/assets/
+          mv app-build.gradle app/build.gradle
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build
+        run: gradle assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SmoothAnim-apk
+          path: app/build/outputs/apk/debug/*.apk
