@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SmoothAnim</string>
+    <string name="xposed_description">Samsung One UI uygulama açma/kapama animasyonlarını hızlandırır ve kasmayı azaltır.</string>
+</resources>
