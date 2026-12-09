@@ -48,15 +48,21 @@ public class SettingsActivity extends Activity {
         root.addView(title);
 
         TextView info = new TextView(this);
-        info.setText("Yüzde = animasyon süresi. %100 stok hız, düşük değer daha hızlı (daha az kasma). "
-                + "Değişiklikten sonra Launcher/SystemUI'yi yeniden başlat ya da telefonu yeniden başlat.");
+        info.setText("Kasma, uygulama açılırken animasyonla uygulamanın aynı anda yüklenmesinden olur. "
+                + "Aşağıdaki iki ana seçenek bunu hedefler. Değişiklikten sonra soft reboot at.");
         info.setPadding(0, dp(8), 0, dp(16));
         root.addView(info);
 
         root.addView(switchRow("Modül aktif", "enabled", true));
-        root.addView(sliderRow("Geçiş (uygulama aç/kapat)", "transition_pct", 70));
-        root.addView(sliderRow("Pencere animasyonu", "window_pct", 70));
-        root.addView(sliderRow("Animator (genel)", "animator_pct", 70));
+        root.addView(switchRow("Başlangıç penceresini kapat (animasyon uygulama hazır olunca başlar)", "no_starting_window", true));
+        root.addView(switchRow("Uygulama açılırken CPU/GPU güç artırma iste", "launch_boost", true));
+        TextView adv = new TextView(this);
+        adv.setText("Gelişmiş: animasyon süreleri (%100 = stok, düşük = daha kısa)");
+        adv.setPadding(0, dp(20), 0, 0);
+        root.addView(adv);
+        root.addView(sliderRow("Geçiş (uygulama aç/kapat)", "transition_pct", 100));
+        root.addView(sliderRow("Pencere animasyonu", "window_pct", 100));
+        root.addView(sliderRow("Animator (genel)", "animator_pct", 100));
         root.addView(switchRow("Launcher arka plan blur'unu kapat (daha az GPU yükü)", "reduce_blur", false));
 
         ScrollView sv = new ScrollView(this);

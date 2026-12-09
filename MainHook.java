@@ -1,5 +1,7 @@
 package com.smoothanim.mod;
 
+import java.lang.reflect.Method;
+
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XSharedPreferences;
@@ -8,16 +10,16 @@ import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /**
- * SmoothAnim: Samsung One UI uygulama aç/kapat animasyonlarını hızlandırır.
+ * SmoothAnim v2: uygulama açılırken animasyon ile uygulamanın yüklenmesinin
+ * aynı anda işlemciyi yarıştırması yüzünden oluşan kasmayı azaltır.
  *
- * Yaptıkları:
- *  1) system_server: WindowManagerService.getAnimationScale -> pencere/geçiş/animator ölçeği
- *  2) Launcher + SystemUI + system_server: ValueAnimator.getDurationScale ölçeği
- *  3) Launcher + system_server: Animation.getDuration süresini kısaltır
- *  4) (Opsiyonel) Launcher'da arka plan blur'unu kapatır, geçiş sırasında GPU yükü azalır
+ *  1) system_server: başlangıç penceresini (splash/snapshot) kapatır. Böylece geçiş
+ *     animasyonu uygulama ilk kareyi çizdikten SONRA başlar, yükleme animasyonla yarışmaz.
+ *  2) system_server: uygulama başlatılırken kısa süreli güç artırma (power boost) ister.
+ *  3) Opsiyonel: animasyon süre ölçekleri (varsayılan %100 = stok, dokunmaz).
+ *  4) Opsiyonel: Launcher arka plan blur'unu kapatır.
  *
- * Her hook ayrı try/catch içinde; One UI sürümünde bulunamayan biri diğerlerini bozmaz.
- * Sonuçlar LSPosed günlüğünde "SmoothAnim:" ön ekiyle görünür.
+ * Her hook ayrı try/catch içinde. LSPosed günlüğünde "SmoothAnim:" satırlarına bak.
  */
 public class MainHook implements IXposedHookLoadPackage {
 
@@ -31,6 +33,10 @@ public class MainHook implements IXposedHookLoadPackage {
     private static volatile XSharedPreferences prefs;
     private static long lastCheck = 0;
 
+    private static volatile Object powerInternal;
+    private static volatile boolean powerLookupFailed = false;
+    private static long lastBoost = 0;
+
     private static XSharedPreferences prefs() {
         XSharedPreferences p = prefs;
         if (p == null) {
@@ -39,7 +45,6 @@ public class MainHook implements IXposedHookLoadPackage {
             prefs = p;
         } else {
             long now = System.currentTimeMillis();
-            // dosya değişikliği kontrolünü en fazla saniyede bir yap
             if (now - lastCheck > 1000) {
                 lastCheck = now;
                 if (p.hasFileChanged()) p.reload();
@@ -52,9 +57,9 @@ public class MainHook implements IXposedHookLoadPackage {
         return prefs().getBoolean("enabled", true);
     }
 
-    /** Yüzde değeri (10..100) -> çarpan. 70 => animasyon %30 daha kısa. */
+    /** Yüzde (10..100) -> çarpan. 100 = stok. */
     private static float factor(String key) {
-        int pct = prefs().getInt(key, 70);
+        int pct = prefs().getInt(key, 100);
         if (pct < 10) pct = 10;
         if (pct > 100) pct = 100;
         return pct / 100f;
@@ -69,6 +74,8 @@ public class MainHook implements IXposedHookLoadPackage {
         log("yüklendi: " + pkg);
 
         if (PKG_SYSTEM.equals(pkg)) {
+            hookStartingWindow(lpparam);
+            hookLaunchBoost(lpparam);
             hookWindowManagerScales(lpparam);
         }
         hookValueAnimatorScale(lpparam);
@@ -82,6 +89,88 @@ public class MainHook implements IXposedHookLoadPackage {
     }
 
     // ------------------------------------------------------------------ 1
+    private void hookStartingWindow(XC_LoadPackage.LoadPackageParam lpparam) {
+        try {
+            Class<?> ar = XposedHelpers.findClass(
+                    "com.android.server.wm.ActivityRecord", lpparam.classLoader);
+
+            XC_MethodHook skip = new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    try {
+                        if (!enabled()) return;
+                        if (!prefs().getBoolean("no_starting_window", true)) return;
+                        Class<?> rt = ((Method) param.method).getReturnType();
+                        if (rt == boolean.class) {
+                            param.setResult(false);
+                        } else if (rt == void.class) {
+                            param.setResult(null);
+                        }
+                    } catch (Throwable ignored) { }
+                }
+            };
+
+            int n = 0;
+            n += XposedBridge.hookAllMethods(ar, "showStartingWindow", skip).size();
+            n += XposedBridge.hookAllMethods(ar, "addStartingWindow", skip).size();
+            log("ActivityRecord starting window: " + n + " metod hooklandı"
+                    + (n == 0 ? " (BULUNAMADI)" : ""));
+        } catch (Throwable t) {
+            log("starting window hook BAŞARISIZ: " + t);
+        }
+    }
+
+    // ------------------------------------------------------------------ 2
+    private void hookLaunchBoost(XC_LoadPackage.LoadPackageParam lpparam) {
+        try {
+            Class<?> starter = XposedHelpers.findClass(
+                    "com.android.server.wm.ActivityStarter", lpparam.classLoader);
+            final ClassLoader cl = lpparam.classLoader;
+
+            int n = XposedBridge.hookAllMethods(starter, "execute", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    try {
+                        if (!enabled()) return;
+                        if (!prefs().getBoolean("launch_boost", true)) return;
+                        long now = System.currentTimeMillis();
+                        if (now - lastBoost < 300) return;
+                        lastBoost = now;
+                        boost(cl);
+                    } catch (Throwable ignored) { }
+                }
+            }).size();
+            log("ActivityStarter.execute boost hook: " + n
+                    + (n == 0 ? " (BULUNAMADI)" : ""));
+        } catch (Throwable t) {
+            log("launch boost hook BAŞARISIZ: " + t);
+        }
+    }
+
+    private static void boost(ClassLoader cl) {
+        if (powerLookupFailed) return;
+        try {
+            Object pm = powerInternal;
+            if (pm == null) {
+                Class<?> ls = XposedHelpers.findClass("com.android.server.LocalServices", cl);
+                Class<?> pmi = XposedHelpers.findClass("android.os.PowerManagerInternal", cl);
+                pm = XposedHelpers.callStaticMethod(ls, "getService", pmi);
+                if (pm == null) {
+                    powerLookupFailed = true;
+                    log("PowerManagerInternal bulunamadı, boost devre dışı");
+                    return;
+                }
+                powerInternal = pm;
+            }
+            // Boost.INTERACTION = 0, 800 ms
+            XposedHelpers.callMethod(pm, "setPowerBoost", 0, 800);
+        } catch (Throwable t) {
+            powerLookupFailed = true;
+            log("boost çağrısı BAŞARISIZ, devre dışı: " + t);
+        }
+    }
+
+    // ------------------------------------------------------------------ 3
     private void hookWindowManagerScales(XC_LoadPackage.LoadPackageParam lpparam) {
         try {
             Class<?> wms = XposedHelpers.findClass(
@@ -94,11 +183,13 @@ public class MainHook implements IXposedHookLoadPackage {
                         Object r = param.getResult();
                         if (!(r instanceof Float)) return;
                         float base = (Float) r;
-                        if (base <= 0f) return; // kullanıcı animasyonları kapatmışsa dokunma
+                        if (base <= 0f) return;
                         int which = (Integer) param.args[0]; // 0 pencere, 1 geçiş, 2 animator
                         String key = which == 0 ? "window_pct"
                                 : which == 1 ? "transition_pct" : "animator_pct";
-                        param.setResult(base * factor(key));
+                        float f = factor(key);
+                        if (f >= 1f) return;
+                        param.setResult(base * f);
                     } catch (Throwable ignored) { }
                 }
             });
@@ -108,7 +199,6 @@ public class MainHook implements IXposedHookLoadPackage {
         }
     }
 
-    // ------------------------------------------------------------------ 2
     private void hookValueAnimatorScale(XC_LoadPackage.LoadPackageParam lpparam) {
         try {
             XposedHelpers.findAndHookMethod("android.animation.ValueAnimator",
@@ -121,7 +211,9 @@ public class MainHook implements IXposedHookLoadPackage {
                                 if (!(r instanceof Float)) return;
                                 float base = (Float) r;
                                 if (base <= 0f) return;
-                                param.setResult(base * factor("animator_pct"));
+                                float f = factor("animator_pct");
+                                if (f >= 1f) return;
+                                param.setResult(base * f);
                             } catch (Throwable ignored) { }
                         }
                     });
@@ -131,7 +223,6 @@ public class MainHook implements IXposedHookLoadPackage {
         }
     }
 
-    // ------------------------------------------------------------------ 3
     private void hookAnimationDuration(XC_LoadPackage.LoadPackageParam lpparam) {
         try {
             XposedHelpers.findAndHookMethod("android.view.animation.Animation",
@@ -144,8 +235,9 @@ public class MainHook implements IXposedHookLoadPackage {
                                 if (!(r instanceof Long)) return;
                                 long d = (Long) r;
                                 if (d <= 0) return;
-                                long nd = (long) (d * factor("transition_pct"));
-                                param.setResult(Math.max(nd, 60L));
+                                float f = factor("transition_pct");
+                                if (f >= 1f) return;
+                                param.setResult(Math.max((long) (d * f), 60L));
                             } catch (Throwable ignored) { }
                         }
                     });
